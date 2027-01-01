@@ -23,7 +23,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 
 /**
- * Listening from the player service, for VoiceTunes' own microphone button on Android Auto's
+ * Listening from the player service, for VoiceTunes' own speech-bubble button on Android Auto's
  * playing screen. (Android Auto's microphone and the steering-wheel button go to Google's
  * assistant, which only plays music on its partners' apps.) A beep, then what's said is matched
  * as on the phone screen, said back, and played.
@@ -246,7 +246,7 @@ final class CarVoice {
     }
 
     /** Says something (when speaking is on), then runs `after` on the main thread. */
-    private void say(String s, Runnable after) {
+    void say(String s, Runnable after) {
         if (music.prefs.getBoolean("speak", true)) tell(s, after);
         else if (after != null) after.run();
     }

@@ -726,9 +726,7 @@ public final class MainActivity extends Activity {
 
     private void toggleHandsFree() {
         if (HandsFree.running) {
-            stopService(new Intent(this, HandsFree.class));
-            HandsFree.running = false;
-            handsFree.setAlpha(0.35f);
+            HandsFree.stop(this);
             say("Hands-free off.");
             return;
         }
@@ -765,17 +763,27 @@ public final class MainActivity extends Activity {
 
     private void startHandsFree() {
         if (music.server == null) { status.setText("Set up your Navidrome server first."); return; }
-        startForegroundService(new Intent(this, HandsFree.class));
-        HandsFree.running = true;
-        handsFree.setAlpha(1f);
+        HandsFree.start(this);
         say("Hands-free on. Say hey VoiceTunes.");
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (handsFree != null) handsFree.setAlpha(HandsFree.running ? 1f : 0.35f);
+        HandsFree.onChange.add(showHandsFree);
+        showHandsFree.run();
     }
+
+    @Override
+    protected void onPause() {
+        HandsFree.onChange.remove(showHandsFree);
+        super.onPause();
+    }
+
+    /** The ear is bright while hands-free is on (it can also be turned on and off in the car). */
+    private final Runnable showHandsFree = () -> {
+        if (handsFree != null) handsFree.setAlpha(HandsFree.running ? 1f : 0.35f);
+    };
 
     // ------------------------------------------------------------------ the away address's certificate
 

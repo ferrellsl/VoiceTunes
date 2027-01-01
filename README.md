@@ -44,12 +44,18 @@ VoiceTunes, next", "Hey VoiceTunes, pause".
 ## Android Auto
 
 VoiceTunes shows up as a media app: Shuffle everything, Playlists, Artists and Albums, plus
-search. Its playing screen has VoiceTunes' own microphone button (tap it, wait for the beep,
-and say what you want, as on the phone) and a shuffle toggle.
+search. Its playing screen has VoiceTunes' own speech-bubble button (tap it, wait for the beep,
+and say what you want, as on the phone), the hands-free ear (bright when hands-free is on)
+and a shuffle toggle.
+
+Turn hands-free on once on the phone first, to download its model. Newer Android versions may also
+refuse the microphone to an app that isn't on the phone's screen; VoiceTunes then shows a
+notification to tap. After that the ear in the car turns hands-free off and on (off there is
+"paused": not listening, but ready).
 
 Android Auto's own microphone and the steering-wheel voice button go to Google's assistant
 (Gemini), which only plays music on its partner apps (Spotify, YouTube Music and a few others),
-so "play ... on VoiceTunes" doesn't work there; use VoiceTunes' microphone button instead.
+so "play ... on VoiceTunes" doesn't work there; use VoiceTunes' speech-bubble button instead.
 
 Because it isn't from the Play Store, turn on Android Auto's developer settings
 (Android Auto settings, tap *Version* ten times, then the menu > Developer settings > *Unknown

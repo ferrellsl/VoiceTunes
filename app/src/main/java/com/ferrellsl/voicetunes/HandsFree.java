@@ -46,8 +46,8 @@ import java.util.zip.ZipInputStream;
  * the beep goes to the phone's usual speech recognizer, as in the car (CarVoice).
  *
  * It runs as its own foreground service with a notification (Android requires one to use the
- * microphone in the background), started from the app's ear button and stopped from there or
- * from the notification.
+ * microphone in the background), started from the ear button in the app or on Android Auto's
+ * playing screen and stopped from either or from the notification.
  */
 public final class HandsFree extends Service {
 
@@ -56,6 +56,7 @@ public final class HandsFree extends Service {
     private static final String STOP = "com.ferrellsl.voicetunes.HANDS_FREE_STOP";
     private static final String CHANNEL = "handsfree";
     private static final int NOTIFICATION = 2;
+    private static final int REFUSED = 3;
     // (Vosk listens only for these; anything else comes out as [unk])
     /** The commands that can follow the wake words in one breath, with no beep in between. */
     private static final String[] ONE_BREATH = {
@@ -72,8 +73,54 @@ public final class HandsFree extends Service {
         return g.append(']').toString();
     }
 
-    /** Whether it's running, for the app's ear button. */
+    /** Whether it's listening, for the ear buttons. */
     static volatile boolean running;
+
+    /** Run on the main thread when `running` changes (the ear buttons on the phone and in the car). */
+    static final java.util.Set<Runnable> onChange = new java.util.concurrent.CopyOnWriteArraySet<>();
+
+    /** Run on the main thread when Android won't let it use the microphone (see onCreate). */
+    static Runnable onRefused;
+
+    private static void setRunning(boolean on) {
+        if (running == on) return;
+        running = on;
+        for (Runnable r : onChange) r.run();
+    }
+
+    /** Turns it on (the microphone permission and the model are there already). */
+    static void start(Context c) {
+        if (instance != null) { instance.resume(); return; }
+        // (not startForegroundService: that crashes the app if the microphone is then refused)
+        c.startService(new Intent(c, HandsFree.class));
+        setRunning(true);
+    }
+
+    private static HandsFree instance;    // (main thread; null when the service isn't there)
+    private boolean paused;
+
+    /** Turns it off from the car: it lets go of the microphone but the service stays, because
+     *  Android may not let it start again until the app is opened on the phone. */
+    static void pause() {
+        HandsFree h = instance;
+        if (h == null) return;
+        h.paused = true;
+        h.stopWake();
+        h.getSystemService(NotificationManager.class).notify(NOTIFICATION, h.notification());
+        setRunning(false);
+    }
+
+    private void resume() {
+        paused = false;
+        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
+        setRunning(true);
+        startWake();
+    }
+
+    static void stop(Context c) {
+        c.stopService(new Intent(c, HandsFree.class));
+        setRunning(false);
+    }
 
     static File modelDir(Context c) { return new File(c.getFilesDir(), MODEL); }
 
@@ -144,13 +191,33 @@ public final class HandsFree extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        running = true;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null)
             nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Hands-free listening", NotificationManager.IMPORTANCE_LOW));
         Notification n = notification();
-        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        else startForeground(NOTIFICATION, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            else startForeground(NOTIFICATION, n);
+        } catch (SecurityException | IllegalStateException e) {
+            // Android 14+ can refuse the microphone to a service started while the app isn't on
+            // the phone's screen, as from the car. A tap on a notification is always allowed.
+            android.util.Log.w("VoiceTunes", "hands-free refused", e);
+            nm.notify(REFUSED, new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_ear)
+                .setContentTitle("Tap to turn on hands-free")
+                .setContentText("Android needs this tap before VoiceTunes can use the microphone")
+                .setContentIntent(PendingIntent.getForegroundService(this, 2, new Intent(this, HandsFree.class),
+                    PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
+                .build());
+            setRunning(false);
+            if (onRefused != null) onRefused.run();
+            stopSelf();
+            return;
+        }
+        nm.cancel(REFUSED);
+        instance = this;
+        setRunning(true);
 
         SessionToken token = new SessionToken(this, new ComponentName(this, PlaybackService.class));
         controllerFuture = new MediaController.Builder(this, token).buildAsync();
@@ -186,9 +253,10 @@ public final class HandsFree extends Service {
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, HandsFree.class).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        return b.setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("Hands-free is on")
-            .setContentText("Say \"Hey VoiceTunes\", wait for the beep, then what to play")
+        return b.setSmallIcon(R.drawable.ic_ear)
+            .setContentTitle(paused ? "Hands-free is paused" : "Hands-free is on")
+            .setContentText(paused ? "Not listening. The ear button turns it back on"
+                : "Say \"Hey VoiceTunes\", wait for the beep, then what to play")
             .setContentIntent(open)
             .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
             .setOngoing(true)
@@ -197,7 +265,7 @@ public final class HandsFree extends Service {
 
     /** Waits for the wake words (on the main thread). */
     private void startWake() {
-        if (stopping || model == null || speech != null) return;
+        if (stopping || paused || model == null || speech != null) return;
         try {
             recognizer = new Recognizer(model, 16000f, GRAMMAR);
             speech = new SpeechService(recognizer, 16000f);
@@ -241,7 +309,8 @@ public final class HandsFree extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
-        running = false;
+        instance = null;
+        setRunning(false);
         stopWake();
         if (voice != null) voice.release();
         if (model != null) model.close();

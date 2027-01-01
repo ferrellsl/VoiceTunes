@@ -67,26 +67,52 @@ public final class PlaybackService extends MediaLibraryService {
             .build();
         session = new MediaLibrarySession.Builder(this, player, new Library())
             .setBitmapLoader(new CacheBitmapLoader(new DataSourceBitmapLoader(work, net)))
-            .setCustomLayout(buttons(false))
+            .setCustomLayout(buttons(false, HandsFree.running))
             .build();
         voice = new CarVoice(this, music, player, work);
         player.addListener(new Player.Listener() {
-            @Override public void onShuffleModeEnabledChanged(boolean on) { session.setCustomLayout(buttons(on)); }
+            @Override public void onShuffleModeEnabledChanged(boolean on) { showButtons.run(); }
         });
+        HandsFree.onChange.add(showButtons);
+        HandsFree.onRefused = () -> voice.say("Android needs a tap on the phone first. See VoiceTunes' notification.", null);
     }
 
-    /** VoiceTunes' own buttons beside play/pause on Android Auto's playing screen: its microphone
-     *  and a shuffle toggle (its icon shows whether shuffle is on). */
+    /** VoiceTunes' own buttons beside play/pause on Android Auto's playing screen: Speak (a
+     *  speech bubble, not to be taken for the car's microphone), the hands-free ear and a shuffle toggle (their icons show whether they're on). */
     private static final SessionCommand LISTEN = new SessionCommand("com.ferrellsl.voicetunes.LISTEN", Bundle.EMPTY);
     private static final SessionCommand SHUFFLE = new SessionCommand("com.ferrellsl.voicetunes.SHUFFLE", Bundle.EMPTY);
+    private static final SessionCommand HANDS_FREE = new SessionCommand("com.ferrellsl.voicetunes.HANDS_FREE", Bundle.EMPTY);
     private CarVoice voice;
 
-    private static ImmutableList<CommandButton> buttons(boolean shuffleOn) {
+    private final Runnable showButtons = () ->
+        session.setCustomLayout(buttons(session.getPlayer().getShuffleModeEnabled(), HandsFree.running));
+
+    /** The ear button: as on the phone, but what needs the phone's screen is only said. */
+    private void toggleHandsFree() {
+        if (HandsFree.running) {
+            HandsFree.pause();
+            voice.say("Hands-free off.", null);
+        } else if (music.server == null
+                || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                || !HandsFree.haveModel(this)) {
+            voice.say("Turn hands-free on once on the phone first, to set it up.", null);
+        } else {
+            voice.say("Hands-free on.", null);    // (replaced by onRefused's words if it's refused)
+            HandsFree.start(this);
+        }
+    }
+
+    private static ImmutableList<CommandButton> buttons(boolean shuffleOn, boolean handsFreeOn) {
         return ImmutableList.of(
             new CommandButton.Builder()
                 .setDisplayName("Speak")
-                .setIconResId(R.drawable.ic_mic)
+                .setIconResId(R.drawable.ic_speak)
                 .setSessionCommand(LISTEN)
+                .build(),
+            new CommandButton.Builder()
+                .setDisplayName(handsFreeOn ? "Hands-free is on" : "Hands-free is off")
+                .setIconResId(handsFreeOn ? R.drawable.ic_ear : R.drawable.ic_ear_off)
+                .setSessionCommand(HANDS_FREE)
                 .build(),
             new CommandButton.Builder()
                 .setDisplayName(shuffleOn ? "Shuffle is on" : "Shuffle is off")
@@ -109,6 +135,8 @@ public final class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
+        HandsFree.onChange.remove(showButtons);
+        HandsFree.onRefused = null;
         voice.release();
         session.getPlayer().release();
         session.release();
@@ -125,7 +153,7 @@ public final class PlaybackService extends MediaLibraryService {
         public MediaSession.ConnectionResult onConnect(MediaSession s, MediaSession.ControllerInfo controller) {
             return new MediaSession.ConnectionResult.AcceptedResultBuilder(s)
                 .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
-                    .buildUpon().add(LISTEN).add(SHUFFLE).build())
+                    .buildUpon().add(LISTEN).add(HANDS_FREE).add(SHUFFLE).build())
                 .build();
         }
 
@@ -134,6 +162,10 @@ public final class PlaybackService extends MediaLibraryService {
                 MediaSession s, MediaSession.ControllerInfo controller, SessionCommand command, Bundle args) {
             if (LISTEN.customAction.equals(command.customAction)) {
                 voice.listen();
+                return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+            }
+            if (HANDS_FREE.customAction.equals(command.customAction)) {
+                toggleHandsFree();
                 return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
             }
             if (SHUFFLE.customAction.equals(command.customAction)) {
